@@ -87,6 +87,10 @@ sender.sendGoogleFonts([{ family: 'Poppins', weights: [400, 600] }]);
 
 ### Embedded app (receiver)
 
+The receiver automatically does nothing outside an iframe (including when called
+without browser globals). On prerendered or server-rendered pages, start it after
+hydration so incoming preview updates cannot modify the document prematurely.
+
 ```ts
 import { startLivePreviewReceiver } from '@bezel-labs/crystal';
 

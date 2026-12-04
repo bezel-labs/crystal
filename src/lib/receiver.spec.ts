@@ -1,18 +1,20 @@
 import { startLivePreviewReceiver, DEFAULT_STYLE_ID } from './receiver';
-import { LIVE_PREVIEW_CSS_TYPE, LIVE_PREVIEW_GOOGLE_FONTS_TYPE } from './protocol';
+import { LIVE_PREVIEW_CSS_TYPE, LIVE_PREVIEW_GOOGLE_FONTS_TYPE, LIVE_PREVIEW_READY_TYPE } from './protocol';
 import { GOOGLE_FONTS_MARKER } from './google-fonts';
 import { DEFAULT_PARENT_ORIGINS } from './origins';
 
 const ALLOWED = 'https://app.example.com';
 
+let previewWindow: Window;
+
 const dispatchCss = (css: unknown, origin: string) => {
-  window.dispatchEvent(
+  previewWindow.dispatchEvent(
     new MessageEvent('message', { data: { type: LIVE_PREVIEW_CSS_TYPE, css }, origin })
   );
 };
 
 const dispatchFonts = (fonts: unknown, origin: string) => {
-  window.dispatchEvent(
+  previewWindow.dispatchEvent(
     new MessageEvent('message', { data: { type: LIVE_PREVIEW_GOOGLE_FONTS_TYPE, fonts }, origin })
   );
 };
@@ -20,11 +22,58 @@ const dispatchFonts = (fonts: unknown, origin: string) => {
 describe('startLivePreviewReceiver', () => {
   let receiver: { stop: () => void } | null = null;
 
+  let iframe: HTMLIFrameElement;
+
+  beforeEach(() => {
+    iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    previewWindow = iframe.contentWindow!;
+  });
+
   afterEach(() => {
     receiver?.stop();
     receiver = null;
+    iframe.remove();
     document.getElementById(DEFAULT_STYLE_ID)?.remove();
     document.head.querySelectorAll(`[${GOOGLE_FONTS_MARKER}]`).forEach((el) => el.remove());
+  });
+
+  it('does not attach a listener or apply updates in a standalone page', () => {
+    const addListener = jest.spyOn(window, 'addEventListener');
+    const postMessage = jest.spyOn(window, 'postMessage');
+    const onApply = jest.fn();
+    const onGoogleFontsApply = jest.fn();
+    try {
+      receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED], onApply, onGoogleFontsApply });
+
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: LIVE_PREVIEW_CSS_TYPE, css: '.x { color: red; }' }, origin: ALLOWED,
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: LIVE_PREVIEW_GOOGLE_FONTS_TYPE, fonts: [{ family: 'Poppins' }] }, origin: ALLOWED,
+      }));
+
+      expect(addListener).not.toHaveBeenCalledWith('message', expect.any(Function));
+      expect(postMessage).not.toHaveBeenCalled();
+      expect(onApply).not.toHaveBeenCalled();
+      expect(onGoogleFontsApply).not.toHaveBeenCalled();
+      expect(document.getElementById(DEFAULT_STYLE_ID)).toBeNull();
+      expect(document.head.querySelector(`[${GOOGLE_FONTS_MARKER}]`)).toBeNull();
+      expect(() => receiver?.stop()).not.toThrow();
+    } finally {
+      addListener.mockRestore();
+      postMessage.mockRestore();
+    }
+  });
+
+  it('announces readiness to the embedding parent', () => {
+    const postMessage = jest.spyOn(window, 'postMessage').mockImplementation(() => {});
+    try {
+      receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED] });
+      expect(postMessage).toHaveBeenCalledWith({ type: LIVE_PREVIEW_READY_TYPE }, '*');
+    } finally {
+      postMessage.mockRestore();
+    }
   });
 
   it('throws on an empty allowlist', () => {
@@ -39,7 +88,7 @@ describe('startLivePreviewReceiver', () => {
   });
 
   it('accepts a nested bezel.new subdomain under the default allowlist', () => {
-    receiver = startLivePreviewReceiver({});
+    receiver = startLivePreviewReceiver({ source: previewWindow });
 
     dispatchCss('.x { color: red; }', 'https://app.bezel.new');
     dispatchCss('.y { color: blue; }', 'https://dev.app.bezel.new');
@@ -48,7 +97,7 @@ describe('startLivePreviewReceiver', () => {
   });
 
   it('ignores non-bezel origins under the default allowlist', () => {
-    receiver = startLivePreviewReceiver({});
+    receiver = startLivePreviewReceiver({ source: previewWindow });
 
     dispatchCss('.x { color: red; }', 'https://evilbezel.new');
     dispatchCss('.x { color: red; }', 'https://bezel.new.evil.com');
@@ -59,7 +108,7 @@ describe('startLivePreviewReceiver', () => {
 
   it('injects valid CSS from an allowed origin into one style node', () => {
     const onApply = jest.fn();
-    receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED], onApply });
+    receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED], onApply });
 
     dispatchCss('.x { color: red; }', ALLOWED);
 
@@ -70,7 +119,7 @@ describe('startLivePreviewReceiver', () => {
   });
 
   it('reuses the same style node on repeated updates', () => {
-    receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED] });
+    receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED] });
 
     dispatchCss('.x { color: red; }', ALLOWED);
     dispatchCss('.x { color: blue; }', ALLOWED);
@@ -80,7 +129,7 @@ describe('startLivePreviewReceiver', () => {
   });
 
   it('ignores messages from a disallowed origin', () => {
-    receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED] });
+    receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED] });
 
     dispatchCss('.x { color: red; }', 'https://evil.example.com');
 
@@ -89,7 +138,7 @@ describe('startLivePreviewReceiver', () => {
 
   it('rejects unsafe CSS via onReject without injecting', () => {
     const onReject = jest.fn();
-    receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED], onReject });
+    receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED], onReject });
 
     dispatchCss('.x{}</style><script>alert(1)</script>', ALLOWED);
 
@@ -98,7 +147,7 @@ describe('startLivePreviewReceiver', () => {
   });
 
   it('stops listening after stop()', () => {
-    receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED] });
+    receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED] });
     receiver.stop();
     receiver = null;
 
@@ -109,7 +158,7 @@ describe('startLivePreviewReceiver', () => {
 
   it('loads Google Fonts from an allowed origin', () => {
     const onGoogleFontsApply = jest.fn();
-    receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED], onGoogleFontsApply });
+    receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED], onGoogleFontsApply });
 
     dispatchFonts([{ family: 'Poppins', weights: [400] }], ALLOWED);
 
@@ -119,7 +168,7 @@ describe('startLivePreviewReceiver', () => {
   });
 
   it('ignores Google Fonts from a disallowed origin', () => {
-    receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED] });
+    receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED] });
 
     dispatchFonts([{ family: 'Poppins' }], 'https://evil.example.com');
 
@@ -128,7 +177,7 @@ describe('startLivePreviewReceiver', () => {
 
   it('rejects unsafe font families via onReject', () => {
     const onReject = jest.fn();
-    receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED], onReject });
+    receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED], onReject });
 
     dispatchFonts([{ family: 'Roboto&display=block' }], ALLOWED);
 
@@ -137,7 +186,7 @@ describe('startLivePreviewReceiver', () => {
   });
 
   it('does not load fonts when loadGoogleFonts is disabled', () => {
-    receiver = startLivePreviewReceiver({ allowedOrigins: [ALLOWED], loadGoogleFonts: false });
+    receiver = startLivePreviewReceiver({ source: previewWindow, allowedOrigins: [ALLOWED], loadGoogleFonts: false });
 
     dispatchFonts([{ family: 'Poppins' }], ALLOWED);
 

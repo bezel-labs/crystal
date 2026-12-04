@@ -82,8 +82,8 @@ export function startLivePreviewReceiver(
 ): LivePreviewReceiver {
   const {
     allowedOrigins = [...DEFAULT_PARENT_ORIGINS],
-    target = document,
-    source = window,
+    target = typeof document === 'undefined' ? undefined : document,
+    source = typeof window === 'undefined' ? undefined : window,
     styleId = DEFAULT_STYLE_ID,
     validation,
     fontsValidation,
@@ -95,6 +95,12 @@ export function startLivePreviewReceiver(
 
   if (!allowedOrigins || allowedOrigins.length === 0) {
     throw new Error('startLivePreviewReceiver requires a non-empty allowedOrigins list');
+  }
+
+  // A standalone page has no embedding parent to send preview updates.
+  // Comparing window references also works for cross-origin frames.
+  if (!source || !target || !source.parent || source.parent === source) {
+    return { stop() {} };
   }
 
   const handleMessage = (event: MessageEvent): void => {
@@ -130,10 +136,8 @@ export function startLivePreviewReceiver(
 
   // Announce readiness upward so a parent can (re)send the current CSS without
   // racing this listener's attachment.
-  if (source.parent && source.parent !== source) {
-    const ready: LivePreviewReadyMessage = { type: LIVE_PREVIEW_READY_TYPE };
-    source.parent.postMessage(ready, '*');
-  }
+  const ready: LivePreviewReadyMessage = { type: LIVE_PREVIEW_READY_TYPE };
+  source.parent.postMessage(ready, '*');
 
   return {
     stop() {
